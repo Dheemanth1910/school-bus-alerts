@@ -19,7 +19,7 @@ export class MockSmsGateway {
 
   private configureMiddleware(): void {
     this.app.use(cors());
-    this.app.use(express.json());
+    this.app.use(express.json({ limit: '10mb' }));
   }
 
   private configureRoutes(): void {
@@ -32,8 +32,8 @@ export class MockSmsGateway {
       });
     });
 
-    // Send SMS
-    this.app.post('/sms/send', (req: Request, res: Response) => {
+    // Send SMS (supports both /sms/send and /api/sms/send)
+    const handleSendSms = (req: Request, res: Response) => {
       try {
         const data = req.body as SmsSendRequest;
         const headerKey = req.headers['x-idempotency-key'] as string | undefined;
@@ -47,21 +47,27 @@ export class MockSmsGateway {
       } catch (err: unknown) {
         res.status(400).json({ success: false, error: (err as Error).message });
       }
-    });
+    };
+    this.app.post('/sms/send', handleSendSms);
+    this.app.post('/api/sms/send', handleSendSms);
 
-    // Get SMS records
-    this.app.get('/sms/records', (req: Request, res: Response) => {
+    // Get SMS records (support both /sms/records and /api/sms/records)
+    const handleGetRecords = (req: Request, res: Response) => {
       const runId = req.query.runId as string | undefined;
       const records = runId ? this.getRecordsForRun(runId) : this.getRecords();
       res.status(200).json({ records, count: records.length });
-    });
+    };
+    this.app.get('/sms/records', handleGetRecords);
+    this.app.get('/api/sms/records', handleGetRecords);
 
-    // Reset records
-    this.app.post('/sms/reset', (req: Request, res: Response) => {
+    // Reset records (support both /sms/reset and /api/sms/reset)
+    const handleResetRecords = (req: Request, res: Response) => {
       const runId = req.body?.runId as string | undefined;
       this.reset(runId);
       res.status(200).json({ success: true, message: 'SMS gateway records reset' });
-    });
+    };
+    this.app.post('/sms/reset', handleResetRecords);
+    this.app.post('/api/sms/reset', handleResetRecords);
 
     // Stats summary
     this.app.get('/sms/stats', (req: Request, res: Response) => {
@@ -166,6 +172,10 @@ export class MockSmsGateway {
         const address = this.server?.address();
         const actualPort = typeof address === 'object' && address ? address.port : this.port;
         this.port = actualPort;
+        if (this.server) {
+          this.server.keepAliveTimeout = 65000;
+          this.server.headersTimeout = 66000;
+        }
         console.log(`[MockSmsGateway] Express server running on port ${this.port}`);
         resolve(this.port);
       });
@@ -177,6 +187,9 @@ export class MockSmsGateway {
   public stop(): Promise<void> {
     return new Promise((resolve) => {
       if (this.server) {
+        if (typeof (this.server as any).closeAllConnections === 'function') {
+          (this.server as any).closeAllConnections();
+        }
         this.server.close(() => resolve());
       } else {
         resolve();

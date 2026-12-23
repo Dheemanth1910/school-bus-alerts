@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "scripts": {
-    "build": "tsc",
+    "build": "tsc && vite build",
     "dev": "vite",
     "preview": "vite preview"
   },

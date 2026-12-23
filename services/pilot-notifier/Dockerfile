@@ -1,0 +1,23 @@
+FROM node:22-alpine AS builder
+WORKDIR /app
+
+COPY package.json package-lock.json tsconfig.base.json ./
+COPY packages/shared ./packages/shared
+COPY services/pilot-notifier ./services/pilot-notifier
+
+RUN npm ci
+RUN npm run --workspace=packages/shared build
+RUN npm run --workspace=services/pilot-notifier build
+
+FROM node:22-alpine AS runner
+WORKDIR /app
+
+COPY --from=builder /app/package.json /app/package-lock.json ./
+COPY --from=builder /app/packages/shared/package.json ./packages/shared/
+COPY --from=builder /app/packages/shared/dist ./packages/shared/dist
+COPY --from=builder /app/services/pilot-notifier/package.json ./services/pilot-notifier/
+COPY --from=builder /app/services/pilot-notifier/dist ./services/pilot-notifier/dist
+COPY --from=builder /app/node_modules ./node_modules
+
+EXPOSE 3000
+CMD ["node", "services/pilot-notifier/dist/index.js"]

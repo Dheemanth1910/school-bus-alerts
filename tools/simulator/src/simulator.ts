@@ -10,6 +10,16 @@ import {
 import { generateWorld, GeneratedWorld } from './generator.js';
 import { generateRoutePings, TrajectoryOptions } from './trajectories.js';
 
+export interface ParentTimelineEvent {
+  timestamp: number;
+  channel: 'APP' | 'SMS';
+  podId: string;
+  delayMs: number;
+  status: 'DELIVERED' | 'REJECTED_DUPLICATE';
+  alertId?: string;
+  isDuplicate: boolean;
+}
+
 export interface ParentSimState {
   parent: ParentInfo;
   socket?: WebSocket;
@@ -36,25 +46,26 @@ export interface SimulationReport {
   maxDelayMs: number;
   messagesPerPod: Record<string, number>;
   parentCounts: Record<string, { appRaw: number; appDisplayed: number; sms: number; total: number }>;
+  parentTimelines?: Record<string, ParentTimelineEvent[]>;
 }
 
 export interface SimulatorOptions {
   runId: string;
   system: 'legacy' | 'pilot';
   seed: number | string;
-  notifierUrls: string[]; // e.g. ['http://localhost:3001', 'http://localhost:3002', 'http://localhost:3003', 'http://localhost:3004']
-  mockGatewayUrl: string; // e.g. 'http://localhost:4001'
+  notifierUrls: string[];
+  mockGatewayUrl: string;
   pingIntervalMs?: number;
   includeStalePingBurst?: boolean;
   skipStopIndex?: number;
-  onProgress?: (progress: { completedPings: number; totalPings: number }) => void;
+  onProgress?: (progress: { completedPings: number; totalPings: number; currentDelivered: number }) => void;
 }
 
 export class Simulator {
   private options: SimulatorOptions;
   private world: GeneratedWorld;
   private parentStates = new Map<string, ParentSimState>();
-  private busSockets: WebSocket[] = [];
+  private busSockets: (WebSocket | null)[] = [];
   private isRunning = false;
 
   constructor(options: SimulatorOptions) {
@@ -79,6 +90,85 @@ export class Simulator {
     return this.parentStates;
   }
 
+  private connectParentSocket(parent: ParentInfo, state: ParentSimState, urlIndex: number): Promise<void> {
+    const urls = this.options.notifierUrls;
+    if (urls.length === 0) return Promise.resolve();
+
+    const targetUrl = urls[urlIndex % urls.length];
+    const wsUrl = `${targetUrl.replace(/^http/, 'ws')}/ws/parent?parentId=${parent.parentId}&studentId=${parent.studentId}`;
+
+    return new Promise<void>((resolve) => {
+      let resolved = false;
+      const done = () => {
+        if (!resolved) {
+          resolved = true;
+          resolve();
+        }
+      };
+      const timeout = setTimeout(done, 1500);
+
+      try {
+        const ws = new WebSocket(wsUrl);
+        state.socket = ws;
+
+        ws.on('open', () => {
+          clearTimeout(timeout);
+          done();
+        });
+
+        ws.on('message', (data: WebSocket.RawData) => {
+          try {
+            const msg = JSON.parse(data.toString()) as AlertMessage & { podId?: string };
+            state.connectedPod = msg.podId || state.connectedPod;
+            state.rawAlerts.push(msg);
+
+            // App ignores repeated alert ID
+            if (!state.seenAlertIds.has(msg.alertId)) {
+              state.seenAlertIds.add(msg.alertId);
+              state.displayedAlerts.push(msg);
+            }
+
+            // Parent app sends ACK back over WebSocket
+            if (ws.readyState === WebSocket.OPEN) {
+              const ack: AppAckMessage = {
+                type: 'ACK',
+                alertId: msg.alertId,
+                runId: msg.runId,
+                tripId: msg.tripId,
+                studentId: msg.studentId,
+                parentId: msg.parentId,
+                receivedAt: Date.now(),
+                podId: msg.podId || 'unknown',
+              };
+              ws.send(JSON.stringify(ack));
+            }
+          } catch {
+            // Ignore malformed
+          }
+        });
+
+        ws.on('error', () => {
+          clearTimeout(timeout);
+          done();
+        });
+
+        ws.on('close', () => {
+          if (this.isRunning) {
+            // Reconnect automatically to another pod when replica is killed
+            setTimeout(() => {
+              if (this.isRunning) {
+                this.connectParentSocket(parent, state, urlIndex + 1);
+              }
+            }, 150);
+          }
+        });
+      } catch {
+        clearTimeout(timeout);
+        done();
+      }
+    });
+  }
+
   /**
    * Connect all non-closed App parents across the notifier replicas.
    * Round-robin connects to notifierUrls to distribute sockets evenly.
@@ -97,67 +187,49 @@ export class Simulator {
       }
 
       const state = this.parentStates.get(parent.parentId)!;
-      const targetUrl = urls[urlIdx % urls.length];
+      connectPromises.push(this.connectParentSocket(parent, state, urlIdx));
       urlIdx++;
-
-      const wsUrl = `${targetUrl.replace(/^http/, 'ws')}/ws/parent?parentId=${parent.parentId}&studentId=${parent.studentId}`;
-
-      const p = new Promise<void>((resolve) => {
-        try {
-          const ws = new WebSocket(wsUrl);
-          state.socket = ws;
-
-          ws.on('open', () => {
-            resolve();
-          });
-
-          ws.on('message', (data: WebSocket.RawData) => {
-            try {
-              const msg = JSON.parse(data.toString()) as AlertMessage & { podId?: string };
-              state.connectedPod = msg.podId || state.connectedPod;
-              state.rawAlerts.push(msg);
-
-              // App ignores repeated alert ID
-              if (!state.seenAlertIds.has(msg.alertId)) {
-                state.seenAlertIds.add(msg.alertId);
-                state.displayedAlerts.push(msg);
-              }
-
-              // Parent app sends ACK back over WebSocket
-              if (ws.readyState === WebSocket.OPEN) {
-                const ack: AppAckMessage = {
-                  type: 'ACK',
-                  alertId: msg.alertId,
-                  runId: msg.runId,
-                  tripId: msg.tripId,
-                  studentId: msg.studentId,
-                  parentId: msg.parentId,
-                  receivedAt: Date.now(),
-                  podId: msg.podId || 'unknown',
-                };
-                ws.send(JSON.stringify(ack));
-              }
-            } catch {
-              // Ignore malformed
-            }
-          });
-
-          ws.on('error', () => {
-            resolve();
-          });
-
-          ws.on('close', () => {
-            // Reconnection handled if simulation is running
-          });
-        } catch {
-          resolve();
-        }
-      });
-
-      connectPromises.push(p);
     }
 
     await Promise.all(connectPromises);
+  }
+
+  private connectBusSocket(route: RouteConfig, busIdx: number, urlIdx: number): Promise<WebSocket> {
+    const urls = this.options.notifierUrls;
+    return new Promise<WebSocket>((resolve) => {
+      const targetUrl = urls[urlIdx % urls.length];
+      const wsUrl = `${targetUrl.replace(/^http/, 'ws')}/ws/bus?tripId=${route.tripId}&busId=${route.busId}&runId=${this.options.runId}`;
+      const ws = new WebSocket(wsUrl);
+
+      let resolved = false;
+      const done = () => {
+        if (!resolved) {
+          resolved = true;
+          resolve(ws);
+        }
+      };
+      const timeout = setTimeout(done, 1500);
+
+      ws.on('open', () => {
+        clearTimeout(timeout);
+        done();
+      });
+      ws.on('error', () => {
+        clearTimeout(timeout);
+        done();
+      });
+      ws.on('close', () => {
+        if (this.isRunning) {
+          setTimeout(() => {
+            if (this.isRunning) {
+              this.connectBusSocket(route, busIdx, urlIdx + 1).then((newWs) => {
+                this.busSockets[busIdx] = newWs;
+              });
+            }
+          }, 150);
+        }
+      });
+    });
   }
 
   /**
@@ -180,25 +252,16 @@ export class Simulator {
     }
 
     const maxPings = Math.max(...trajectories.map((t) => t.length));
-    const urls = this.options.notifierUrls;
+    const totalPingsCount = trajectories.reduce((sum, t) => sum + t.length, 0);
 
     // Connect each bus to a notifier pod
     const busConnectPromises = this.world.routes.map((route, idx) => {
-      return new Promise<WebSocket>((resolve) => {
-        // In legacy, bus stays on one pod (the "ingest pod").
-        // In pilot, any pod accepts a bus connection.
-        const targetUrl = urls[idx % urls.length];
-        const wsUrl = `${targetUrl.replace(/^http/, 'ws')}/ws/bus?tripId=${route.tripId}&busId=${route.busId}&runId=${this.options.runId}`;
-        const ws = new WebSocket(wsUrl);
-
-        ws.on('open', () => resolve(ws));
-        ws.on('error', () => resolve(ws));
-        this.busSockets.push(ws);
-      });
+      return this.connectBusSocket(route, idx, idx);
     });
 
-    const activeBusSockets = await Promise.all(busConnectPromises);
+    this.busSockets = await Promise.all(busConnectPromises);
     const interval = this.options.pingIntervalMs ?? 500;
+    let completedPings = 0;
 
     // Emit step by step
     for (let step = 0; step < maxPings; step++) {
@@ -207,11 +270,27 @@ export class Simulator {
       for (let b = 0; b < trajectories.length; b++) {
         const ping = trajectories[b][step];
         if (ping) {
-          const ws = activeBusSockets[b];
+          completedPings++;
+          let ws: WebSocket | null | undefined = this.busSockets[b];
+          if (!ws || ws.readyState !== WebSocket.OPEN) {
+            ws = this.busSockets.find((s) => s && s.readyState === WebSocket.OPEN);
+          }
           if (ws && ws.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify(ping));
           }
         }
+      }
+
+      if (this.options.onProgress && step % 5 === 0) {
+        let currentDelivered = 0;
+        for (const state of this.parentStates.values()) {
+          currentDelivered += state.displayedAlerts.length;
+        }
+        this.options.onProgress({
+          completedPings,
+          totalPings: totalPingsCount,
+          currentDelivered,
+        });
       }
 
       if (interval > 0) {
@@ -219,8 +298,52 @@ export class Simulator {
       }
     }
 
-    // Wait 4 seconds for any trailing delivery / SMS fallback timeouts
-    await new Promise((resolve) => setTimeout(resolve, 4000));
+    // Settle delivery before finishing run:
+    // For Pilot: jobs may take up to 6s for XAUTOCLAIM if a pod was killed + 3s SMS fallback = 9s.
+    // We poll until all parents receive an alert or maxWaitMs elapses.
+    const maxWaitMs = this.options.system === 'pilot' ? 12000 : 2500;
+    const waitStart = Date.now();
+
+    while (Date.now() - waitStart < maxWaitMs) {
+      if (!this.isRunning) break;
+
+      let currentDelivered = 0;
+      for (const state of this.parentStates.values()) {
+        if (state.displayedAlerts.length > 0) {
+          currentDelivered++;
+        }
+      }
+
+      if (this.options.mockGatewayUrl && currentDelivered < this.world.allParents.length) {
+        try {
+          const res = await fetch(`${this.options.mockGatewayUrl}/api/sms/records?runId=${this.options.runId}`);
+          if (res.ok) {
+            const data = (await res.json()) as { records: any[] };
+            const smsParents = new Set((data.records || []).map((r: any) => r.parentId));
+            for (const parent of this.world.allParents) {
+              const state = this.parentStates.get(parent.parentId);
+              if (state && state.displayedAlerts.length === 0 && smsParents.has(parent.parentId)) {
+                currentDelivered++;
+              }
+            }
+          }
+        } catch {}
+      }
+
+      if (this.options.onProgress) {
+        this.options.onProgress({
+          completedPings: totalPingsCount,
+          totalPings: totalPingsCount,
+          currentDelivered,
+        });
+      }
+
+      if (this.options.system === 'pilot' && currentDelivered >= this.world.allParents.length) {
+        break;
+      }
+
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    }
   }
 
   /**
@@ -229,9 +352,11 @@ export class Simulator {
   public async stop(): Promise<void> {
     this.isRunning = false;
     for (const ws of this.busSockets) {
-      try {
-        ws.close();
-      } catch {}
+      if (ws) {
+        try {
+          ws.close();
+        } catch {}
+      }
     }
     this.busSockets = [];
 
@@ -250,11 +375,13 @@ export class Simulator {
    */
   public async buildReport(smsRecords: SmsRecord[]): Promise<SimulationReport> {
     const parentCounts: Record<string, { appRaw: number; appDisplayed: number; sms: number; total: number }> = {};
+    const parentTimelines: Record<string, ParentTimelineEvent[]> = {};
     const messagesPerPod: Record<string, number> = {};
     const delays: number[] = [];
 
     for (const parent of this.world.allParents) {
       parentCounts[parent.parentId] = { appRaw: 0, appDisplayed: 0, sms: 0, total: 0 };
+      parentTimelines[parent.parentId] = [];
     }
 
     // Tally App messages
@@ -268,11 +395,26 @@ export class Simulator {
       totalAppRaw += counts.appRaw;
       totalAppDisplayed += counts.appDisplayed;
 
-      for (const alert of state.displayedAlerts) {
+      const seenInTimeline = new Set<string>();
+      for (const alert of state.rawAlerts) {
         const pod = alert.podId || 'unknown';
-        messagesPerPod[pod] = (messagesPerPod[pod] || 0) + 1;
-        if (alert.sentAt) {
-          delays.push(Math.max(0, Date.now() - alert.sentAt));
+        const delay = alert.sentAt ? Math.max(0, Date.now() - alert.sentAt) : 0;
+        const isDuplicate = seenInTimeline.has(alert.alertId);
+        seenInTimeline.add(alert.alertId);
+
+        parentTimelines[parentId].push({
+          timestamp: alert.sentAt || Date.now(),
+          channel: 'APP',
+          podId: pod,
+          delayMs: delay,
+          status: 'DELIVERED',
+          alertId: alert.alertId,
+          isDuplicate,
+        });
+
+        if (!isDuplicate) {
+          messagesPerPod[pod] = (messagesPerPod[pod] || 0) + 1;
+          delays.push(delay);
         }
       }
     }
@@ -282,16 +424,43 @@ export class Simulator {
     let totalSmsRejected = 0;
 
     for (const sms of smsRecords) {
+      const parentId = sms.parentId;
+      const counts = parentCounts[parentId];
+      const pod = sms.podId || 'unknown';
+      const delay = 0; // SMS delivery is instantaneous in mock gateway
+
       if (sms.status === 'DELIVERED') {
         totalSmsDelivered++;
-        const counts = parentCounts[sms.parentId];
         if (counts) {
           counts.sms += 1;
         }
-        const pod = sms.podId || 'unknown';
         messagesPerPod[pod] = (messagesPerPod[pod] || 0) + 1;
+        delays.push(delay);
+
+        if (parentTimelines[parentId]) {
+          parentTimelines[parentId].push({
+            timestamp: sms.receivedAt,
+            channel: 'SMS',
+            podId: pod,
+            delayMs: delay,
+            status: 'DELIVERED',
+            alertId: sms.idempotencyKey,
+            isDuplicate: false,
+          });
+        }
       } else {
         totalSmsRejected++;
+        if (parentTimelines[parentId]) {
+          parentTimelines[parentId].push({
+            timestamp: sms.receivedAt,
+            channel: 'SMS',
+            podId: pod,
+            delayMs: delay,
+            status: 'REJECTED_DUPLICATE',
+            alertId: sms.idempotencyKey,
+            isDuplicate: true,
+          });
+        }
       }
     }
 
@@ -329,6 +498,7 @@ export class Simulator {
       maxDelayMs,
       messagesPerPod,
       parentCounts,
+      parentTimelines,
     };
   }
 }

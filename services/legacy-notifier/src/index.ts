@@ -53,7 +53,7 @@ export class LegacyNotifierPod {
 
   private configureMiddleware(): void {
     this.app.use(cors());
-    this.app.use(express.json());
+    this.app.use(express.json({ limit: '10mb' }));
   }
 
   private configureRoutes(): void {
@@ -116,6 +116,14 @@ export class LegacyNotifierPod {
         appAlertsSent: this.appAlertsSent,
         smsAlertsSent: this.smsAlertsSent,
       });
+    });
+
+    this.app.post('/api/kill', (_req: Request, res: Response) => {
+      console.log(`[LegacyNotifierPod:${this.podId}] Received kill command. Shutting down.`);
+      res.status(200).json({ success: true, podId: this.podId, status: 'KILLED' });
+      setTimeout(async () => {
+        await this.stop();
+      }, 50);
     });
   }
 
@@ -321,9 +329,19 @@ export class LegacyNotifierPod {
   public stop(): Promise<void> {
     return new Promise((resolve) => {
       if (this.wss) {
-        this.wss.close();
+        try {
+          for (const client of this.wss.clients) {
+            try { client.terminate(); } catch {}
+          }
+          this.wss.close();
+        } catch {}
       }
-      if (this.server) {
+      if (this.server && this.server.listening) {
+        try {
+          if (typeof this.server.closeAllConnections === 'function') {
+            this.server.closeAllConnections();
+          }
+        } catch {}
         this.server.close(() => resolve());
       } else {
         resolve();
