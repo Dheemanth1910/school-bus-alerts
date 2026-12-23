@@ -235,8 +235,13 @@ export class PilotNotifierPod {
           }
         }
       }
-    } catch {
-      // Stream or group not created yet
+    } catch (err: unknown) {
+      const msg = (err as Error)?.message || '';
+      if (msg.includes('NOGROUP')) {
+        try {
+          await this.redis.xgroup('CREATE', streamKey, groupName, '0', 'MKSTREAM');
+        } catch {}
+      }
     } finally {
       if (this.isRunning) {
         this.dispatchWorkerTimer = setTimeout(() => this.runDispatcherLoop(), 20);

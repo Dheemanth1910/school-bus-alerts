@@ -53,17 +53,17 @@ export class ControlApiService {
     this.port = parseInt(process.env.PORT || '5000', 10);
     this.mockGatewayUrl = process.env.MOCK_GATEWAY_URL || 'http://localhost:4001';
     this.redisUrl = process.env.REDIS_URL || 'redis://localhost:6379';
-    this.k8sNamespace = process.env.K8S_NAMESPACE || 'school-bus';
+    this.k8sNamespace = process.env.K8S_NAMESPACE || process.env.POD_NAMESPACE || 'school-bus';
 
     const defaultLegacy = 'http://localhost:3101,http://localhost:3102,http://localhost:3103,http://localhost:3104';
     const defaultPilot = 'http://localhost:3201,http://localhost:3202,http://localhost:3203,http://localhost:3204';
 
-    this.legacyUrls = (process.env.LEGACY_NOTIFIER_URLS || defaultLegacy)
+    this.legacyUrls = (process.env.LEGACY_NOTIFIER_URLS || process.env.LEGACY_POD_URLS || defaultLegacy)
       .split(',')
       .map((u) => u.trim())
       .filter(Boolean);
 
-    this.pilotUrls = (process.env.PILOT_NOTIFIER_URLS || defaultPilot)
+    this.pilotUrls = (process.env.PILOT_NOTIFIER_URLS || process.env.PILOT_POD_URLS || defaultPilot)
       .split(',')
       .map((u) => u.trim())
       .filter(Boolean);
@@ -107,12 +107,12 @@ export class ControlApiService {
     });
 
     // Current status
-    this.app.get('/api/status', (_req: Request, res: Response) => {
+    this.app.get('/api/status', async (_req: Request, res: Response) => {
       res.status(200).json({
         activeSystem: this.activeSystem,
         isRunning: this.isRunning,
         currentRunId: this.currentRunId,
-        notifierUrls: this.getActiveUrls(),
+        notifierUrls: await this.getActiveUrls(),
         k8sAvailable: this.k8sAvailable,
         hasLegacyReport: !!this.latestLegacyReport,
         hasPilotReport: !!this.latestPilotReport,
@@ -178,7 +178,7 @@ export class ControlApiService {
         this.logEvent('START', `Starting ${this.activeSystem.toUpperCase()} simulation run (ID: ${runId}, Seed: ${seed})`);
 
         // Initialize Simulator
-        const urls = this.getActiveUrls();
+        const urls = await this.getActiveUrls();
         this.activeSimulator = new Simulator({
           runId,
           system: this.activeSystem,
@@ -362,7 +362,39 @@ export class ControlApiService {
     }
   }
 
-  private getActiveUrls(): string[] {
+  private async getActiveUrls(): Promise<string[]> {
+    if (this.k8sAvailable && this.k8sApi) {
+      try {
+        const labelSelector = `app=${this.activeSystem}-notifier`;
+        const api = this.k8sApi as any;
+        let pods: any[] = [];
+
+        try {
+          const res = await api.listNamespacedPod({ namespace: this.k8sNamespace, labelSelector });
+          pods = res?.items || res?.body?.items || [];
+        } catch {
+          const res = await api.listNamespacedPod(this.k8sNamespace, undefined, undefined, undefined, undefined, labelSelector);
+          pods = res?.body?.items || res?.items || [];
+        }
+
+        const runningPodIps = pods
+          .filter(
+            (p: any) =>
+              !p.metadata?.deletionTimestamp &&
+              p.status?.phase === 'Running' &&
+              p.status?.podIP &&
+              p.status?.containerStatuses?.every((c: any) => c.ready)
+          )
+          .map((p: any) => `http://${p.status.podIP}:3000`);
+
+        if (runningPodIps.length > 0) {
+          return runningPodIps;
+        }
+      } catch (err: unknown) {
+        console.warn('[ControlApi] Failed to discover notifier pods via k8s API:', (err as Error).message);
+      }
+    }
+
     return this.activeSystem === 'pilot' ? this.pilotUrls : this.legacyUrls;
   }
 
@@ -399,10 +431,10 @@ export class ControlApiService {
   ): Promise<void> {
     try {
       this.generatedWorld = generateWorld({ seed });
-      const urls = this.getActiveUrls();
+      const urls = await this.getActiveUrls();
 
       // Configure world routes across all active notifier replicas
-      this.logEvent('PROGRESS', 'Syncing route definitions across active replicas...');
+      this.logEvent('PROGRESS', `Syncing route definitions across active replicas (${urls.length} pods found)...`);
       const routeSyncPromises = urls.map(async (url) => {
         try {
           await fetch(`${url}/config/routes`, {
@@ -413,6 +445,20 @@ export class ControlApiService {
         } catch {}
       });
       await Promise.all(routeSyncPromises);
+
+      // If legacy system, inform all legacy pods of each other's URLs for full peer mesh relay
+      if (system === 'legacy') {
+        const peerSyncPromises = urls.map(async (url) => {
+          try {
+            await fetch(`${url}/config/peers`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ peers: urls }),
+            });
+          } catch {}
+        });
+        await Promise.all(peerSyncPromises);
+      }
 
       this.logEvent('PROGRESS', 'Connecting parents across available replicas...');
       await sim.connectParents();
@@ -499,7 +545,7 @@ export class ControlApiService {
     }
 
     // Fallback or Local standalone mode: trigger kill on one of the replica ports
-    const urls = this.getActiveUrls();
+    const urls = await this.getActiveUrls();
     const targetUrl = urls[Math.floor(Math.random() * urls.length)];
     try {
       await fetch(`${targetUrl}/api/kill`, { method: 'POST' });
@@ -522,6 +568,9 @@ export class ControlApiService {
       const redis = new Redis(this.redisUrl, { lazyConnect: true, maxRetriesPerRequest: 1 });
       await redis.connect();
       await redis.flushall();
+      try {
+        await redis.xgroup('CREATE', 'stream:alerts', 'pilot-dispatchers', '$', 'MKSTREAM');
+      } catch {}
       redis.disconnect();
     } catch (err: unknown) {
       console.warn('[ControlApi] Redis flushall skipped:', (err as Error).message);

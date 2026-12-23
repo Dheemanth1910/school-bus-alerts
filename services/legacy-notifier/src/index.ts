@@ -366,6 +366,7 @@ if (process.env.RUN_STANDALONE === 'true' || require.main === module) {
     port,
     mockGatewayUrl,
     peerPodUrls: peers,
+    headlessService: process.env.HEADLESS_SERVICE,
   });
 
   pod.start().catch((err) => {

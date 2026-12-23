@@ -47,10 +47,12 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.namespace
-            - name: LEGACY_POD_URLS
+            - name: LEGACY_NOTIFIER_URLS
               value: "http://legacy-notifier.school-bus.svc.cluster.local:3000"
-            - name: PILOT_POD_URLS
+            - name: PILOT_NOTIFIER_URLS
               value: "http://pilot-notifier.school-bus.svc.cluster.local:3000"
+            - name: REDIS_URL
+              value: "redis://redis.school-bus.svc.cluster.local:6379"
             - name: MOCK_GATEWAY_URL
               value: "http://mock-gateway.school-bus.svc.cluster.local:4001"
             - name: STATIC_FILES_PATH
