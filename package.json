@@ -1,0 +1,21 @@
+{
+  "name": "school-bus-alerts-monorepo",
+  "version": "1.0.0",
+  "private": true,
+  "description": "School bus near alerts: legacy vs pilot platform demo",
+  "workspaces": [
+    "packages/*",
+    "services/*",
+    "apps/*",
+    "tools/*"
+  ],
+  "scripts": {
+    "build": "npm run --workspaces --if-present build",
+    "test": "npm run --workspaces --if-present test",
+    "typecheck": "tsc -b"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "typescript": "^5.7.2"
+  }
+}
