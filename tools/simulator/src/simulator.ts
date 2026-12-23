@@ -354,7 +354,7 @@ export class Simulator {
     for (const ws of this.busSockets) {
       if (ws) {
         try {
-          ws.close();
+          (ws as any).terminate ? (ws as any).terminate() : ws.close();
         } catch {}
       }
     }
@@ -363,7 +363,7 @@ export class Simulator {
     for (const state of this.parentStates.values()) {
       if (state.socket) {
         try {
-          state.socket.close();
+          (state.socket as any).terminate ? (state.socket as any).terminate() : state.socket.close();
         } catch {}
         state.socket = undefined;
       }

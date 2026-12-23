@@ -10,12 +10,12 @@ All results are produced from actual end-to-end simulation runs using simulated 
 
 | Test | Pass Mark | Actual Result | Status |
 | :--- | :--- | :--- | :--- |
-| **Full jitter run, 4 replicas** | 2,000 parents with exactly 1 message, all under 10 s | 2000 parents with 1 msg, 0 dupes, 0 misses, max delay 7223 ms | **PASS** |
-| **Kill one replica during an alert burst** | No parent gets 0 or 2+ messages, all under 10 s | 1 msg: 2000, 0 misses, 0 dupes. Measured max delay: 9423 ms (p95: 9415 ms) | **PASS** |
-| **8 replicas** | Same result (2,000 parents with 1 message, all under 10 s) | 1 msg: 2000, 0 misses, 0 dupes. p95 delay: 9473 ms, max: 9485 ms | **PASS** |
+| **Full jitter run, 4 replicas** | 2,000 parents with exactly 1 message, all under 10 s | 2000 parents with 1 msg, 0 dupes, 0 misses, max delay 7211 ms | **PASS** |
+| **Kill one replica during an alert burst** | No parent gets 0 or 2+ messages, all under 10 s | 1 msg: 2000, 0 misses, 0 dupes. Measured max delay: 9210 ms (p95: 9202 ms) | **PASS** |
+| **8 replicas** | Same result (2,000 parents with 1 message, all under 10 s) | 1 msg: 2000, 0 misses, 0 dupes. p95 delay: 7300 ms, max: 7308 ms | **PASS** |
 | **Loop-back route** | No early alert | Early alert detected: false. Stop 3 alerted in-order: true | **PASS** |
-| **Stale ping burst** | No alert from stale pings | 0 alerts from stale pings. All 1388 parents received exactly 1 alert (0 dupes, 0 misses). | **FAIL** |
-| **Skipped stop** | Later stops still alert | Later stops (Stop 2 and Stop 3) alerted. Total parents receiving 1 msg: 730 (0 misses, 0 dupes). | **FAIL** |
+| **Stale ping burst** | No alert from stale pings | 0 alerts from stale pings. All 2000 parents received exactly 1 alert (0 dupes, 0 misses). | **PASS** |
+| **Skipped stop** | Later stops still alert | Later stops (Stop 2 and Stop 3) alerted. Total parents receiving 1 msg: 2000 (0 misses, 0 dupes). | **PASS** |
 
 ---
 

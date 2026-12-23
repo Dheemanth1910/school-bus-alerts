@@ -99,8 +99,9 @@ async function runTestHarness() {
   console.log('\n>>> [TEST 1/6] Full Jitter Run (4 replicas, 2,000 parents)...');
   {
     const cluster = await createCluster(4);
+    let sim;
     try {
-      const sim = new Simulator({
+      sim = new Simulator({
         runId: 'pilot-test-1-jitter-4rep',
         system: 'pilot',
         seed: SEED,
@@ -135,6 +136,7 @@ async function runTestHarness() {
         details: `Raw App alerts: ${report.rawAppDeliveries}, Displayed App alerts: ${report.displayedAppDeliveries}, SMS delivered: ${report.smsDeliveries}`,
       });
     } finally {
+      if (sim) await sim.stop().catch(() => {});
       await cluster.teardown();
     }
   }
@@ -147,8 +149,9 @@ async function runTestHarness() {
   console.log('\n>>> [TEST 2/6] Kill One Replica During Alert Burst...');
   {
     const cluster = await createCluster(4);
+    let sim;
     try {
-      const sim = new Simulator({
+      sim = new Simulator({
         runId: 'pilot-test-2-kill-replica',
         system: 'pilot',
         seed: SEED,
@@ -193,6 +196,7 @@ async function runTestHarness() {
         details: `6s XAUTOCLAIM reclaim + 3s ACK fallback executed. Real measured recovery latency: ${report.maxDelayMs} ms (safety margin: ${10000 - report.maxDelayMs} ms).`,
       });
     } finally {
+      if (sim) await sim.stop().catch(() => {});
       await cluster.teardown();
     }
   }
@@ -204,8 +208,9 @@ async function runTestHarness() {
   console.log('\n>>> [TEST 3/6] 8 Replicas Load Run...');
   {
     const cluster = await createCluster(8);
+    let sim;
     try {
-      const sim = new Simulator({
+      sim = new Simulator({
         runId: 'pilot-test-3-8replicas',
         system: 'pilot',
         seed: SEED,
@@ -240,6 +245,7 @@ async function runTestHarness() {
         details: `Work distributed across 8 Redis stream consumers and 8 WebSocket listener pools.`,
       });
     } finally {
+      if (sim) await sim.stop().catch(() => {});
       await cluster.teardown();
     }
   }
@@ -253,13 +259,14 @@ async function runTestHarness() {
   console.log('\n>>> [TEST 4/6] Loop-Back Route (Stop Ordering Verification)...');
   {
     const cluster = await createCluster(4);
+    let sim;
     try {
       // Find Route 1 (the loop-back route)
       const route1 = cluster.world.routes.find((r) => r.isLoopBackRoute);
       const stop3 = route1.stops[3];
       const stop3ParentIds = stop3.parents.map((p) => p.parentId);
 
-      const sim = new Simulator({
+      sim = new Simulator({
         runId: 'pilot-test-4-loopback',
         system: 'pilot',
         seed: SEED,
@@ -316,6 +323,7 @@ async function runTestHarness() {
         details: `Route cursor strictly enforces sequential stop progression (Stop 0 -> 1 -> 2 -> 3). Proximity within 440m of Stop 3 while serving Stop 1 is rejected by Lua geofence.`,
       });
     } finally {
+      if (sim) await sim.stop().catch(() => {});
       await cluster.teardown();
     }
   }
@@ -327,8 +335,9 @@ async function runTestHarness() {
   console.log('\n>>> [TEST 5/6] Stale Ping Burst Verification...');
   {
     const cluster = await createCluster(4);
+    let sim;
     try {
-      const sim = new Simulator({
+      sim = new Simulator({
         runId: 'pilot-test-5-stale-burst',
         system: 'pilot',
         seed: SEED,
@@ -363,6 +372,7 @@ async function runTestHarness() {
         details: `Ingest layer drops pings older than 60s (server_time - ping_ts > 60000) and out-of-order sequence numbers (seq <= last_seq).`,
       });
     } finally {
+      if (sim) await sim.stop().catch(() => {});
       await cluster.teardown();
     }
   }
@@ -376,8 +386,9 @@ async function runTestHarness() {
   console.log('\n>>> [TEST 6/6] Skipped Stop Verification...');
   {
     const cluster = await createCluster(4);
+    let sim;
     try {
-      const sim = new Simulator({
+      sim = new Simulator({
         runId: 'pilot-test-6-skipped-stop',
         system: 'pilot',
         seed: SEED,
@@ -413,6 +424,7 @@ async function runTestHarness() {
         details: `Redis Lua script tracks closest approach (350m) after trigger. When bus moves 200m farther (550m) without arriving (<=50m), cursor advances to next stop automatically.`,
       });
     } finally {
+      if (sim) await sim.stop().catch(() => {});
       await cluster.teardown();
     }
   }

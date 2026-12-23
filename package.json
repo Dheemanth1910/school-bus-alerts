@@ -12,7 +12,13 @@
   "scripts": {
     "build": "npm run --workspaces --if-present build",
     "test": "npm run --workspaces --if-present test",
-    "typecheck": "tsc -b"
+    "typecheck": "tsc -b",
+    "verify:1": "node tools/simulator/verify-checkpoint1.mjs",
+    "verify:2": "node tools/simulator/verify-checkpoint2.mjs",
+    "verify:3": "node tools/simulator/verify-checkpoint3.mjs",
+    "verify:4": "node tools/simulator/verify-checkpoint4.mjs",
+    "verify:5": "node tools/simulator/verify-checkpoint5.mjs",
+    "start:control-api": "node services/control-api/dist/index.js"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",
